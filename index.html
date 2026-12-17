@@ -17,46 +17,20 @@
     </style>
   </head>
   <body>
-    <canvas id="unity-canvas" tabindex="-1"></canvas>
+    <canvas id="unity-canvas" tabindex="-1"
+      data-loader="Web.loader.js"
+      data-data="Web.data.unityweb"
+      data-framework="Web.framework.js.unityweb"
+      data-code="Web.wasm.unityweb"
+      data-company="Cody Cart"
+      data-product="Cody Cart Computah"
+      data-version="0.1.0"></canvas>
     <div id="loading">
       <h1>Cody Cart Computah</h1>
       <div id="bar"><div id="bar-fill"></div></div>
       <p>Loading the race track&hellip;</p>
     </div>
     <div id="problem"></div>
-    <script>
-      var canvas = document.querySelector("#unity-canvas");
-      var problem = document.querySelector("#problem");
-      function showBanner(message, type) {
-        if (type !== "error") return;
-        problem.textContent = message;
-        problem.style.display = "block";
-      }
-      var buildUrl = "Build";
-      var config = {
-        arguments: [],
-        dataUrl: buildUrl + "/Web.data.unityweb",
-        frameworkUrl: buildUrl + "/Web.framework.js.unityweb",
-        codeUrl: buildUrl + "/Web.wasm.unityweb",
-        streamingAssetsUrl: "StreamingAssets",
-        companyName: "Cody Cart",
-        productName: "Cody Cart Computah",
-        productVersion: "0.1.0",
-        showBanner: showBanner,
-      };
-      var script = document.createElement("script");
-      script.src = buildUrl + "/Web.loader.js";
-      script.onload = function () {
-        createUnityInstance(canvas, config, function (progress) {
-          document.querySelector("#bar-fill").style.width = Math.round(100 * progress) + "%";
-        }).then(function () {
-          document.querySelector("#loading").style.display = "none";
-          canvas.focus();
-        }).catch(function (message) {
-          showBanner("The game could not start: " + message, "error");
-        });
-      };
-      document.body.appendChild(script);
-    </script>
+    <script src="boot.js"></script>
   </body>
 </html>
