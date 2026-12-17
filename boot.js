@@ -105,7 +105,10 @@
     });
 
     var target = window.parent.opener || window.parent;
-    target.postMessage([0, { v: 1, encoding: "json", client_id: clientId, frame_id: frameId }], document.referrer || "*");
+    var hello = { v: 1, encoding: "json", client_id: clientId, frame_id: frameId };
+    // Discord's own SDK names its version to the desktop app; say the same, as the version this was written against.
+    if (query.get("platform") === "desktop") hello.sdk_version = "2.5.0";
+    target.postMessage([0, hello], document.referrer || "*");
     setTimeout(function () { if (!ready) note("Discord has not answered the hello after 15 seconds."); }, 15000);
   }
 
