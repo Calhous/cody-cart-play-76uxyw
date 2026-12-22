@@ -17,6 +17,51 @@
     problem.style.display = "block";
   }
 
+  // ---- Running in the background ---------------------------------------------------------------
+
+  // A browser stops drawing a page nobody can see, and the game runs on those drawing calls. One of the
+  // players is the host, so if they looked at another window everyone would be thrown out of the race after
+  // half a minute. When the drawing calls stop coming, a clock in a worker (which browsers leave alone)
+  // keeps the game going at a slower pace.
+  function keepTicking() {
+    var ask = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
+    var waiting = new Map(), next = 1, asleep = false;
+    window.requestAnimationFrame = function (run) {
+      var id = next++, item = { run: run, at: performance.now(), frame: 0 };
+      waiting.set(id, item);
+      item.frame = ask(function (now) {
+        if (!waiting.delete(id)) return;
+        asleep = false;
+        run(now);
+      });
+      return id;
+    };
+    window.cancelAnimationFrame = function (id) {
+      var item = waiting.get(id);
+      if (item) { waiting.delete(id); cancel(item.frame); }
+    };
+    function tick() {
+      var now = performance.now(), patience = asleep || document.hidden ? 40 : 250, late = [];
+      waiting.forEach(function (item, id) { if (now - item.at >= patience) late.push(id); });
+      late.forEach(function (id) {
+        var item = waiting.get(id);
+        if (!item) return;
+        waiting.delete(id);
+        cancel(item.frame);
+        asleep = true;
+        try { item.run(now); } catch (e) { console.error(e); }
+      });
+    }
+    try {
+      var clock = new Worker("tick.js");
+      clock.onmessage = tick;
+      clock.onerror = function () { console.warn("[boot] no background clock"); };
+    } catch (e) { console.warn("[boot] no background clock: " + e.message); }
+    // In case workers are not allowed: once a second is slow, but enough to keep the connection.
+    setInterval(tick, 500);
+  }
+  if (window.Worker && window.Map) keepTicking();
+
   // ---- Discord's proxy -------------------------------------------------------------------------
 
   // Where a Unity server's address lives behind the proxy, or null when it is not one we route.
@@ -89,6 +134,61 @@
     noteBox.textContent += (noteBox.textContent ? "\n" : "") + text;
   }
 
+  // Questions to Discord's app, answered by messages that carry the same number back.
+  var asked = {}, askDiscord = null;
+  function ask(cmd, args, seconds) {
+    return new Promise(function (resolve, reject) {
+      if (!askDiscord) { reject(new Error("not inside Discord")); return; }
+      var nonce = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now();
+      var timer = setTimeout(function () { delete asked[nonce]; reject(new Error(cmd + " got no answer")); }, (seconds || 15) * 1000);
+      asked[nonce] = function (data) {
+        clearTimeout(timer);
+        delete asked[nonce];
+        if (data.evt === "ERROR") reject(new Error(cmd + ": " + ((data.data && (data.data.message || data.data.code)) || "refused")));
+        else resolve(data.data || {});
+      };
+      askDiscord([1, { cmd: cmd, args: args || {}, nonce: nonce }]);
+    });
+  }
+
+  function plain(user) {
+    return { id: String(user.id || ""), name: user.global_name || user.username || "", avatar: user.avatar || "" };
+  }
+
+  // Who is playing? With the player's permission Discord says so itself. If that fails, the people in the
+  // activity are listed, which needs no permission, and the player points at their own name.
+  function base64url(bytes) {
+    return btoa(String.fromCharCode.apply(null, bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  async function whoAmI() {
+    var clientId = location.hostname.split(".")[0];
+    var verifier = base64url(crypto.getRandomValues(new Uint8Array(48)));
+    var challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    // The player may take their time over Discord's permission window.
+    var permit = await ask("AUTHORIZE", { client_id: clientId, response_type: "code", state: "", prompt: "none",
+      scope: ["identify"], code_challenge: challenge, code_challenge_method: "S256" }, 120);
+    var answer = await fetch("https://discord.com/api/oauth2/token", { method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: clientId, grant_type: "authorization_code", code: permit.code, code_verifier: verifier }) });
+    var token = await answer.json();
+    if (!token.access_token) throw new Error("sign-in: " + (token.error_description || token.error || answer.status));
+    var me = await (await fetch("https://discord.com/api/v10/users/@me", { headers: { Authorization: "Bearer " + token.access_token } })).json();
+    if (!me.id) throw new Error("sign-in: no user");
+    return plain(me);
+  }
+
+  window.codyCart = {
+    inDiscord: inDiscord,
+    me: function (done) {
+      whoAmI().then(function (me) { done({ me: me, people: [] }); }, function (why) {
+        console.warn("[discord] " + why.message);
+        ask("GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS", {}, 10).then(function (list) {
+          done({ why: why.message, people: (list.participants || []).map(plain) });
+        }, function (why2) { done({ why: why.message + "; " + why2.message, people: [] }); });
+      });
+    },
+  };
+
   function greetDiscord() {
     var clientId = location.hostname.split(".")[0];
     var frameId = query.get("frame_id");
@@ -100,6 +200,7 @@
     window.addEventListener("message", function (event) {
       if (from.indexOf(event.origin) < 0 || !Array.isArray(event.data)) return;
       var opcode = event.data[0], data = event.data[1] || {};
+      if (opcode === 1 && data.nonce && asked[data.nonce]) { asked[data.nonce](data); return; }
       if (opcode === 1 && data.cmd === "DISPATCH" && data.evt === "READY") { ready = true; console.log("[discord] ready"); }
       if (opcode === 2) note("Discord closed the activity: " + (data.message || data.code || ""));
     });
@@ -109,6 +210,7 @@
     // Discord's own SDK names its version to the desktop app; say the same, as the version this was written against.
     if (query.get("platform") === "desktop") hello.sdk_version = "2.5.0";
     target.postMessage([0, hello], document.referrer || "*");
+    askDiscord = function (message) { target.postMessage(message, document.referrer || "*"); };
     setTimeout(function () { if (!ready) note("Discord has not answered the hello after 15 seconds."); }, 15000);
   }
 
